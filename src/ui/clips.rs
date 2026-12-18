@@ -2129,6 +2129,12 @@ fn stretch_clip(song: &mut Song, r: ClipRef, (frames, rate): (usize, u32), k: f6
     let changed = audio_editor::apply(song, (r.channel, r.lane, r.id), &stretched);
     if let Some(clip) = find_mut(song, r) {
         clip.visible_len_beats = visible;
+        // The content offset is a position on the stretched content axis: it scales with the sample, or the clip
+        // start lands on other audio after the stretch (the clip no longer shows the part it showed).
+        if src > 0.0 && stretch > 0.0 {
+            let f = len / (stretch * src);
+            clip.offset_beats = wrap(clip.offset_beats * f, clip.loop_len_beats);
+        }
     }
     changed
 }
@@ -3362,9 +3368,9 @@ fn match_tempo(song: &mut Song, r: ClipRef, (frames, rate): (usize, u32), bpm: f
     if let Some(clip) = find_mut(song, r)
         && before > 0.0
     {
+        // The content offset was scaled by `stretch_clip` already.
         let f = clip.file.source_len_beats / before;
         clip.visible_len_beats *= f;
-        clip.offset_beats = wrap(clip.offset_beats * f, clip.loop_len_beats);
     }
     true
 }
@@ -5697,6 +5703,28 @@ mod tests {
             (clip.file.source_len_beats, clip.visible_len_beats),
             (3.0, 1.5)
         );
+    }
+
+    #[test]
+    fn the_third_handle_keeps_the_audio_under_the_clip_start() {
+        // 2 s at 44.1 kHz and 120 BPM: 4 beats. A clip trimmed to start 2 beats into the sample, scaled by 1.5: its
+        // content offset scales with the sample (3 beats), so the clip start still shows the same audio.
+        let (mut song, _) = three_tracks();
+        song.tempo_bpm = 120.0;
+        let clip = song.channels[2].lanes[0].add_clip(0, 4.0);
+        clip.file.sample = Some(Box::default());
+        clip.file.source_len_beats = 4.0;
+        (clip.visible_len_beats, clip.offset_beats) = (3.0, 2.0);
+        let r = ClipRef {
+            channel: 2,
+            lane: 0,
+            id: 1,
+        };
+        assert!(stretch_clip(&mut song, r, (88_200, 44_100), 1.5));
+        let clip = &song.channels[2].lanes[0].clips[0];
+        assert_eq!(clip.file.source_len_beats, 6.0);
+        assert_eq!(clip.offset_beats, 3.0);
+        assert_eq!(clip.visible_len_beats, 3.0);
     }
 
     #[test]
